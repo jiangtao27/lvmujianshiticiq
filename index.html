@@ -1,0 +1,1001 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+ <meta charset="UTF-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1.0">
+ <title>微课录制 AI 监视器 & 提词器一体化 v02.0</title>
+ <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
+ <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+ <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+ <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+ <style>
+ :root {
+ --bg-color: #050505; --text-color: #ffffff; --accent-color: #3b82f6;
+ --content-width: 100%; --line-height: 1.5; --guide-top: 40%; --screen-ratio: 1.777;
+ --content-margin: 0%;
+ }
+ body.theme-light { --bg-color: #ffffff; --text-color: #000000; }
+ body { margin: 0; background: #000; color: #fff; font-family: 'Segoe UI', sans-serif; display: flex; height: 100vh; overflow: hidden; }
+ #monitor-area { flex: 1; position: relative; background: #000; display: flex; flex-direction: column; z-index: 1; }
+ .video-stage { position: absolute; inset: 0; display: flex; justify-content: center; align-items: center; z-index: 0; }
+ canvas#output_canvas { 
+ width: 100%; height: 100%; 
+ object-fit: contain; 
+ image-rendering: crisp-edges; 
+ image-rendering: pixelated;
+ image-rendering: -webkit-optimize-contrast;
+ filter: none;
+ transform: translateZ(0);
+}
+video { 
+ width: 100%; height: 100%; 
+ object-fit: contain; 
+ image-rendering: crisp-edges;
+ filter: none;
+}
+ .sidebar { 
+ position: absolute; left: 15px; top: 15px; bottom: 15px; width: 260px; 
+ background: rgba(20, 20, 20, 0.7); backdrop-filter: blur(15px); 
+ padding: 15px; border-radius: 12px; z-index: 100; 
+ border: 1px solid rgba(255,255,255,0.1); overflow-y: auto; 
+ }
+ .prompter-area { 
+ position: absolute; right: 0; top: 0; bottom: 0; width: 480px; 
+ background: rgba(10, 10, 10, 0.7); backdrop-filter: blur(15px); 
+ display: flex; flex-direction: column; border-left: 1px solid rgba(255,255,255,0.1); z-index: 100; 
+ }
+ .prompter-viewport { width: 100%; aspect-ratio: 1.777; background: var(--bg-color); position: relative; overflow: hidden; border-bottom: 1px solid #333; }
+ #scroll-layer { width: 100%; will-change: transform; transform: translateY(0); }
+ #content { width: calc(var(--content-width) - var(--content-margin) * 2); margin: 0 auto; padding: 0 0 50% 0; font-weight: bold; line-height: var(--line-height); color: var(--text-color); text-align: justify; white-space: pre-wrap; font-size: 36px; }
+ .guide-line { position: absolute; top: var(--guide-top); left: 0; width: 100%; height: 2px; background: rgba(255, 50, 50, 0.6); z-index: 5; pointer-events: none; }
+ .metric-card { background: rgba(255,255,255,0.05); padding: 10px; border-radius: 8px; margin-bottom: 8px; border-left: 4px solid #4CAF50; }
+ .metric-card.danger { border-left-color: #ef4444; }
+ .metric-card.warning { border-left-color: #f59e0b; }
+ .btn { padding: 8px; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; font-size: 12px; transition: 0.2s; }
+ .btn-primary { background: var(--accent-color); color: white; }
+ .btn-outline { background: #333; color: #fff; }
+ .slider-group { margin-top: 12px; padding: 0 5px; }
+ .slider-header { display: flex; justify-content: space-between; font-size: 12px; color: #aaa; margin-bottom: 6px; }
+ .slider-val-display { color: var(--accent-color); font-weight: bold; font-size: 14px; }
+ input[type=range] { width: 100%; height: 6px; cursor: pointer; accent-color: var(--accent-color); }
+ #video-controls { margin-top: 10px; padding: 10px; background: rgba(255,255,255,0.1); border-radius: 8px; display: none; }
+ .time-display { font-size: 10px; color: #ccc; margin-top: 4px; display: flex; justify-content: space-between; }
+ @keyframes blink { 50% { opacity: 0.3; } }
+ #blur-alert { position: absolute; inset: 0; box-shadow: inset 0 0 0 20px rgba(255,0,0,0.5); display: none; pointer-events: none; z-index: 50; animation: blink 0.8s infinite; }
+.grid-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 100; }
+.grid-line-v { position: absolute; top: 0; bottom: 0; width: 2px; background: rgba(0, 0, 0, 0.8); transform: translateX(-50%); }
+.grid-line-h { position: absolute; left: 0; right: 0; height: 2px; background: rgba(0, 0, 0, 0.8); transform: translateY(-50%); }
+ #progress-container { margin-bottom: 8px; }
+ .progress-bar-bg { width: 100%; height: 6px; background: rgba(255,255,255,0.1); border-radius: 3px; overflow: hidden; margin-top: 4px; }
+ #progress-bar-fill { width: 0%; height: 100%; background: #4CAF50; transition: width 0.1s linear; }
+ .progress-text { display: flex; justify-content: space-between; font-size: 12px; color: #ffffff; font-weight: bold; font-family: 'Segoe UI', sans-serif; }
+ </style>
+<base target="_blank">
+<base target="_blank">
+</head>
+<body>
+ <div id="monitor-area">
+ <div class="video-stage">
+ <div id="blur-alert"></div>
+ <div id="grid-overlay" class="grid-overlay" style="display: none;">
+   <div class="grid-line-v" style="left: 33.33%;"></div>
+   <div class="grid-line-v" style="left: 66.66%;"></div>
+   <div class="grid-line-h" style="top: 33.33%;"></div>
+   <div class="grid-line-h" style="top: 66.66%;"></div>
+ </div>
+ <video id="input_video" playsinline loop crossorigin="anonymous" style="display:none;" width="1920" height="1080"></video>
+ <canvas id="output_canvas"></canvas>
+ </div>
+ <div class="sidebar">
+ <h3 style="margin:0 0 10px 0; font-size:16px;">AI 监视器</h3>
+ <div class="metric-card" id="card-focus"><div style="font-size:10px;">虚焦检查</div><div id="val-focus">检测中...</div></div>
+ <div class="metric-card" id="card-shoulder"><div style="font-size:10px;">高低肩</div><div id="val-shoulder">+0.0°</div></div>
+<div class="metric-card" id="card-gaze"><div style="font-size:10px;">眼神直视</div><div id="val-gaze">检测中...</div></div>
+ <div class="metric-card" id="card-body"><div style="font-size:10px;">身体侧歪幅度</div><div id="val-body">0.0</div></div>
+ <div class="metric-card" id="card-head"><div style="font-size:10px;">头歪幅度</div><div id="val-head">+0.0°</div></div>
+ <div class="metric-card" id="card-pitch"><div style="font-size:10px;">仰头/低头</div><div id="val-pitch">+0.0°</div></div>
+<div class="metric-card" id="card-vol"><div style="font-size:10px;">输入电平</div><div id="vol-text" style="font-size:16px;font-weight:bold;color:#4CAF50;margin-top:4px;">-35 dB</div><div style="width:100%;height:8px;background:rgba(255,255,255,0.1);border-radius:4px;margin-top:6px;overflow:hidden;"><div id="vol-bar" style="width:0%;height:100%;background:linear-gradient(90deg,#22c55e,#eab308,#ef4444);"></div></div></div>
+ <div style="margin:10px 0;">
+ <label style="font-size:11px; color:#888;">KIMI API KEY:</label>
+ <input type="password" id="apiKey" style="width:100%; background:#222; border:1px solid #444; color:#fff; padding:4px;">
+ </div>
+ <div id="kimi-content" style="font-size:11px; color:#a29bfe; min-height:30px;">等待建议...</div>
+ <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-top:10px;">
+ <button class="btn btn-outline" onclick="document.getElementById('v-up').click()">本地视频</button>
+ <button class="btn btn-outline" onclick="switchToWebcam()">摄像头</button>
+ <input type="file" id="v-up" hidden accept="video/*" onchange="handleVideoUpload(this)">
+ </div>
+ <div id="video-controls">
+ <div class="slider-header"><span>视频进度</span></div>
+ <input type="range" id="video-seek" min="0" max="100" value="0" step="0.1" oninput="seekVideo(this.value)">
+ <div class="time-display"><span id="time-curr">00:00</span><span id="time-total">00:00</span></div>
+ <div class="slider-group" style="margin-top:8px;">
+ <div class="slider-header"><span>播放倍速</span><span class="slider-val-display" id="playbackRateVal">1.0x</span></div>
+ <input type="range" id="playbackRate" min="0.5" max="2.0" step="0.1" value="1.0" oninput="changePlaybackRate(this.value)">
+ </div>
+ </div>
+ <button class="btn btn-outline" style="width:100%; margin-top:10px; background:#607D8B;" onclick="toggleMonitorFullscreen()">网页全屏监视</button>
+ <button id="rec-btn" class="btn" style="width:100%; margin-top:5px; background:#F44336; color:#fff;" onclick="toggleRecording()">● 录制监视画面</button>
+ <button id="mute-btn" class="btn" style="width:100%; margin-top:5px; background:#333; color:#fff;" onclick="toggleMute()">🔇 开启声音</button>
+ <div style="margin-top:10px; font-size:12px;">
+ <input type="checkbox" id="skel-toggle" checked> <label for="skel-toggle">显示骨架辅助线</label>
+ </div>
+ <div style="margin-top:8px; font-size:12px;">
+ <button id="grid-toggle-btn" class="btn btn-outline" style="width:100%; font-size:11px;" onclick="toggleGrid()">显示九宫格</button>
+ </div>
+ </div>
+ <div class="prompter-area">
+ <div class="prompter-viewport" id="p-viewport">
+ <div class="guide-line" id="main-guide"></div>
+ <div id="scroll-layer" style="transform: translateY(150px);">
+ <div id="content">在此粘贴脚本...</div>
+ </div>
+ </div>
+ <div style="padding:15px; flex:1; overflow-y:auto;">
+  <div id="progress-container">
+    <div class="progress-text">
+      <span>提词进度</span>
+      <span id="remaining-time">剩余 --:--</span>
+    </div>
+    <div class="progress-bar-bg">
+      <div id="progress-bar-fill"></div>
+    </div>
+  </div>
+ <textarea id="input-text" style="width:100%; height:80px; background:#111; color:#fff; border:1px solid #444; border-radius:5px; padding:8px;"></textarea>
+ <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:5px; margin-top:10px;">
+ <button class="btn btn-primary" id="playBtn" onclick="togglePlay()">▶ 开始</button>
+ <button class="btn btn-outline" onclick="resetScroll()">重置</button><button class="btn btn-outline" onclick="goToStart()">回到开头</button>
+ <button class="btn btn-outline" id="mirrorBtn" onclick="toggleMirror()">镜像: 正常</button>
+ <button class="btn btn-outline" onclick="setTheme('dark')">黑底白字</button>
+ <button class="btn btn-outline" onclick="setTheme('light')">白底黑字</button>
+ <button class="btn btn-outline" style="background:#10b981" onclick="openPopupWindow()">独立窗口</button>
+ <button class="btn btn-outline" id="guide-toggle-btn" onclick="toggleGuide()">隐藏视线</button>
+ </div>
+ <div class="slider-group">
+ <div class="slider-header"><span>滚动速度</span><span class="slider-val-display" id="speedVal">0.4</span></div>
+ <input type="range" id="speedRange" min="-5" max="5" step="0.1" value="0.4" oninput="handleSpeedChange(this.value)">
+ </div>
+ <div class="slider-group">
+ <div class="slider-header"><span>字体大小</span><span class="slider-val-display" id="sizeVal">36</span></div>
+ <input type="range" id="sizeRange" min="20" max="150" value="36" oninput="updateApp(); updateValDisplay('sizeVal', this.value)">
+ </div>
+ <div class="slider-group">
+ <div class="slider-header"><span>行间距</span><span class="slider-val-display" id="lineVal">1.5</span></div>
+ <input type="range" id="lineHeightRange" min="1.0" max="3.0" step="0.1" value="1.5" oninput="updateApp(); updateValDisplay('lineVal', this.value)">
+ </div>
+ <div class="slider-group">
+ <div class="slider-header"><span>视线高度</span><span class="slider-val-display" id="guideVal">40%</span></div>
+ <input type="range" id="guideRange" min="10" max="90" value="40" oninput="updateApp(); updateValDisplay('guideVal', this.value + '%')">
+ </div>
+ <div class="slider-group">
+ <div class="slider-header"><span>左右边距</span><span class="slider-val-display" id="marginVal">8%</span></div>
+ <input type="range" id="marginRange" min="0" max="40" value="8" step="1" oninput="updateMargin(); updateValDisplay('marginVal', this.value + '%')">
+ </div>
+ </div>
+ </div>
+ </div>
+ <canvas id="analysis_canvas" width="128" height="128" style="display:none;"></canvas>
+ <script>
+ let isPlaying = false, preciseY = 0;
+ let isRecording = false, mediaRecorder, recordedChunks = [];
+ let childWindow = null, lastKimiTime = 0, isGuideVisible = true;
+ let isLocalMode = false, animationId, prompterAnimId;
+ let currentStats = { shoulder: 0, head: 0, pitch: 0, bodyTilt: 0, isBlurry: false };
+ let frameCount = 0;
+ let mirrorState = 0;
+ let currentStream = null;
+let audioCtx = null;
+let audioAnalyser = null;
+let volInterval = null;
+ let processFrameCounter = 0;
+ const POSE_SKIP_FRAMES = 4;
+ const FACE_SKIP_FRAMES = 12;
+
+ const video = document.getElementById('input_video');
+ const canvas = document.getElementById('output_canvas');
+ const ctx = canvas.getContext('2d');
+ const analysisCtx = document.getElementById('analysis_canvas').getContext('2d');
+ const scrollLayer = document.getElementById('scroll-layer');
+ const content = document.getElementById('content');
+ const pViewport = document.getElementById('p-viewport');
+
+ function formatTime(seconds) {
+ if (!isFinite(seconds) || isNaN(seconds) || seconds < 0) return "--:--";
+ const m = Math.floor(seconds / 60);
+ const s = Math.floor(seconds % 60);
+ return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+ }
+
+ function seekVideo(val) {
+ if (isLocalMode && video.duration) {
+ video.currentTime = (val / 100) * video.duration;
+ }
+ }
+
+ function changePlaybackRate(val) {
+ video.playbackRate = parseFloat(val);
+ document.getElementById('playbackRateVal').innerText = val + 'x';
+ }
+
+ video.ontimeupdate = () => {
+ if (isLocalMode && video.duration) {
+ const progress = (video.currentTime / video.duration) * 100;
+ document.getElementById('video-seek').value = progress;
+ document.getElementById('time-curr').innerText = formatTime(video.currentTime);
+ document.getElementById('time-total').innerText = formatTime(video.duration);
+ }
+ };
+
+ function updateValDisplay(id, val) { document.getElementById(id).innerText = val; }
+
+ function toggleGuide() {
+ isGuideVisible = !isGuideVisible;
+ document.getElementById('main-guide').style.opacity = isGuideVisible ? 1 : 0;
+ document.getElementById('guide-toggle-btn').innerText = isGuideVisible ? "隐藏视线" : "显示视线";
+ syncToChild();
+ }
+
+ function getMirrorTransform() {
+ switch(mirrorState) {
+ case 1: return 'scaleX(-1)';
+ case 2: return 'scaleY(-1)';
+ case 3: return 'scaleX(-1) scaleY(-1)';
+ default: return 'scaleX(1) scaleY(1)';
+ }
+ }
+
+ function getMirrorText() {
+ switch(mirrorState) {
+ case 1: return '镜像: 左右';
+ case 2: return '镜像: 上下';
+ case 3: return '镜像: 双向';
+ default: return '镜像: 正常';
+ }
+ }
+
+ function scrollLoop() {
+ if (!isPlaying) return;
+ let speed = parseFloat(document.getElementById('speedRange').value);
+ if (speed !== 0) {
+ preciseY -= (speed * 0.6); 
+ scrollLayer.style.transform = `translateY(${preciseY}px)`;
+ const contentHeight = content.offsetHeight;
+ const viewportHeight = pViewport.offsetHeight;
+ const totalScrollable = Math.max(contentHeight - viewportHeight, 0);
+ const currentScroll = Math.abs(preciseY);
+ const progress = totalScrollable > 0 ? Math.min((currentScroll / totalScrollable) * 100, 100) : 100;
+ document.getElementById('progress-bar-fill').style.width = progress + "%";
+
+ // 修复：使用绝对速度计算，处理正负速度
+ const absSpeed = Math.abs(speed * 0.6 * 60); // pixels per second
+ let remainingText = "--:--";
+ if (absSpeed > 0.001 && totalScrollable > 0) {
+ let remainingPixels;
+ if (speed > 0) {
+ // 向上滚动，剩余到底部距离
+ remainingPixels = Math.max(totalScrollable - currentScroll, 0);
+ } else {
+ // 向下滚动，剩余到顶部距离
+ remainingPixels = Math.max(currentScroll, 0);
+ }
+ const remainingSeconds = remainingPixels / absSpeed;
+ if (remainingSeconds < 3600) { // 合理范围检查
+ remainingText = formatTime(remainingSeconds);
+ }
+ }
+ document.getElementById('remaining-time').innerText = "剩余 " + remainingText;
+ }
+ syncToChild();
+ prompterAnimId = requestAnimationFrame(scrollLoop);
+ }
+
+ function togglePlay() {
+ if (!isPlaying) {
+ const t = document.getElementById('input-text').value;
+ if (t.trim()) content.innerText = t;
+ isPlaying = true; document.getElementById('playBtn').innerText = "暂停";
+ scrollLoop();
+ } else {
+ isPlaying = false; document.getElementById('playBtn').innerText = "开始"; 
+ cancelAnimationFrame(prompterAnimId);
+ }
+ }
+
+ function syncToChild() {
+ if(childWindow && !childWindow.closed) {
+ childWindow.postMessage({
+ type: 'sync', translateY: preciseY, text: content.innerText,
+ fontSize: content.style.fontSize, lineHeight: content.style.lineHeight,
+ theme: document.body.className, 
+ mirrorState: mirrorState,
+ guideTop: document.documentElement.style.getPropertyValue('--guide-top'),
+ guideVisible: isGuideVisible,
+ parentWidth: pViewport.offsetWidth,
+ contentMargin: document.documentElement.style.getPropertyValue('--content-margin') || '0%'
+ }, '*');
+ }
+ }
+
+ function goToStart() {
+    isPlaying = false;
+    cancelAnimationFrame(prompterAnimId);
+    preciseY = pViewport.offsetHeight * (1/3);
+    scrollLayer.style.transform = `translateY(${preciseY}px)`;
+    document.getElementById('playBtn').innerText = "开始";
+    document.getElementById('progress-bar-fill').style.width = "0%";
+    document.getElementById('remaining-time').innerText = "剩余 --:--";
+    syncToChild();
+}
+
+function handleSpeedChange(val) {
+    updateValDisplay('speedVal', val);
+    if (!isPlaying && parseFloat(val) !== 0) {
+        togglePlay();
+    }
+}
+
+function updateMargin() {
+    const marginVal = document.getElementById('marginRange').value;
+    document.documentElement.style.setProperty('--content-margin', marginVal + '%');
+    document.documentElement.style.setProperty('--content-width', '100%');
+    syncToChild();
+}
+
+function initMargin() {
+    const marginVal = document.getElementById('marginRange').value;
+    document.documentElement.style.setProperty('--content-margin', marginVal + '%');
+    document.documentElement.style.setProperty('--content-width', '100%');
+    preciseY = pViewport.offsetHeight * (1/3);
+    scrollLayer.style.transform = `translateY(${preciseY}px)`;
+}
+
+function resetScroll() { 
+ isPlaying = false; cancelAnimationFrame(prompterAnimId);
+ preciseY = 0; scrollLayer.style.transform = `translateY(0px)`;
+ document.getElementById('playBtn').innerText = "开始"; 
+ document.getElementById('progress-bar-fill').style.width = "0%";
+ document.getElementById('remaining-time').innerText = "剩余 --:--";
+ syncToChild(); 
+ }
+
+ function toggleMirror() { 
+ mirrorState = (mirrorState + 1) % 4;
+ document.getElementById('mirrorBtn').innerText = getMirrorText();
+ syncToChild(); 
+ }
+
+ function setTheme(t) { document.body.className = (t === 'light' ? 'theme-light' : 'theme-dark'); syncToChild(); }
+
+ function updateApp() {
+ content.style.fontSize = document.getElementById('sizeRange').value + 'px';
+ content.style.lineHeight = document.getElementById('lineHeightRange').value;
+ document.documentElement.style.setProperty('--guide-top', document.getElementById('guideRange').value + '%');
+ syncToChild();
+ }
+
+ function openPopupWindow() {
+ if (childWindow && !childWindow.closed) {
+ childWindow.focus();
+ return;
+ }
+ childWindow = window.open('', 'PrompterTeacher', 'width=1280,height=720,left=1921,top=0');
+ if (!childWindow) { alert("请允许浏览器弹窗！"); return; }
+ const css = document.querySelector('style').innerHTML;
+ childWindow.document.write(`
+ <!DOCTYPE html>
+ <html><head><style>
+ ${css} 
+ body { background: var(--bg-color); margin: 0; padding: 0; overflow: hidden; display: flex; justify-content: center; align-items: center; height: 100vh; width: 100vw; }
+ #clone-viewport { position: relative; background: var(--bg-color); overflow: hidden; transform-origin: center center; }
+ #scroll-layer { will-change: transform; }
+ #content { width: calc(var(--content-width) - var(--content-margin) * 2); margin: 0 auto; }
+ #monitor-area, .prompter-area { display: none !important; }
+ </style></head>
+ <body>
+ <div id="clone-viewport" class="prompter-viewport">
+ <div class="guide-line" id="child-guide"></div>
+ <div id="scroll-layer" style="transform: translateY(150px);"><div id="content">等待同步...</div></div>
+ </div>
+ <script>
+ let mirrorState = 0;
+ function getMirrorTransform(state) {
+ switch(state) {
+ case 1: return 'scaleX(-1)';
+ case 2: return 'scaleY(-1)';
+ case 3: return 'scaleX(-1) scaleY(-1)';
+ default: return 'scaleX(1) scaleY(1)';
+ }
+ }
+ window.addEventListener('message', (e) => {
+ if(e.data.type === 'sync') {
+ document.body.className = e.data.theme;
+ const vp = document.getElementById('clone-viewport');
+ const sl = document.getElementById('scroll-layer');
+ const c = document.getElementById('content');
+ vp.style.width = e.data.parentWidth + 'px';
+ const scale = Math.min(window.innerWidth / e.data.parentWidth, window.innerHeight / (e.data.parentWidth / 1.777));
+ vp.style.transform = 'scale(' + scale + ')';
+ c.innerText = e.data.text;
+ c.style.fontSize = e.data.fontSize;
+ c.style.lineHeight = e.data.lineHeight;
+ if(e.data.contentMargin) {
+   document.documentElement.style.setProperty('--content-margin', e.data.contentMargin);
+ }
+ mirrorState = e.data.mirrorState || 0;
+ c.style.transform = getMirrorTransform(mirrorState);
+ let initialY = e.data.translateY;
+ if (!initialY && initialY !== 0) {
+   initialY = vp.offsetHeight * (1/3);
+ }
+ sl.style.transform = 'translateY(' + initialY + 'px)';
+ document.documentElement.style.setProperty('--guide-top', e.data.guideTop);
+ document.getElementById('child-guide').style.opacity = e.data.guideVisible ? 1 : 0;
+ }
+ });
+ window.addEventListener('click', () => document.documentElement.requestFullscreen());
+ <\/script>
+ </body></html>
+ `);
+ childWindow.document.close();
+ }
+
+ function toggleGrid() {
+ const grid = document.getElementById('grid-overlay');
+ const btn = document.getElementById('grid-toggle-btn');
+ if (grid.style.display === 'none') {
+   grid.style.display = 'block';
+   btn.innerText = '隐藏九宫格';
+   btn.style.background = '#3b82f6';
+ } else {
+   grid.style.display = 'none';
+   btn.innerText = '显示九宫格';
+   btn.style.background = '#333';
+ }
+}
+
+function toggleMute() {
+ const btn = document.getElementById('mute-btn');
+ if (video.muted) {
+   video.muted = false;
+   btn.innerText = '🔊 关闭声音';
+   btn.style.background = '#22c55e';
+   resumeAudio();
+ } else {
+   video.muted = true;
+   btn.innerText = '🔇 开启声音';
+   btn.style.background = '#333';
+ }
+}
+
+function toggleMonitorFullscreen() {
+ const area = document.getElementById('monitor-area');
+ const targetWidth = video.videoWidth || 1920;
+ const targetHeight = video.videoHeight || 1080;
+ if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+ canvas.width = targetWidth;
+ canvas.height = targetHeight;
+ }
+ if (area.requestFullscreen) {
+ area.requestFullscreen();
+ } else if (area.webkitRequestFullscreen) {
+ area.webkitRequestFullscreen();
+ } else if (area.mozRequestFullScreen) {
+ area.mozRequestFullScreen();
+ } else if (area.msRequestFullscreen) {
+ area.msRequestFullscreen();
+ }
+ }
+
+ async function processVideoFrame() {
+ try {
+ if(!isLocalMode || video.paused || video.ended) return;
+ await pose.send({image: video});
+ animationId = requestAnimationFrame(processVideoFrame);
+ } catch (err) {
+ console.error("视频处理错误:", err);
+ animationId = setTimeout(() => requestAnimationFrame(processVideoFrame), 100);
+ }
+ }
+
+ function handleVideoUpload(i) {
+ const file = i.files[0];
+ if(file) {
+ isLocalMode = true; 
+ if (currentStream) {
+   currentStream.getTracks().forEach(track => track.stop());
+   currentStream = null;
+ }
+ cancelAnimationFrame(animationId);
+ if (animationId) clearTimeout(animationId);
+
+ document.getElementById('video-controls').style.display = 'block';
+ if (volInterval) clearInterval(volInterval);
+ if (audioCtx) audioCtx.close();
+
+ video.srcObject = null;
+ video.src = URL.createObjectURL(file);
+ video.muted = true;
+
+ video.oncanplay = function() {
+     try {
+         const stream = video.captureStream();
+         if (stream.getAudioTracks().length > 0) {
+             startVolumeMeter(stream, 'local');
+         } else {
+             document.getElementById('vol-text').textContent = "无音频";
+         }
+     } catch (e) {
+         document.getElementById('vol-text').textContent = "不支持";
+     }
+ };
+ video.onloadeddata = () => {
+ canvas.width = video.videoWidth; 
+ canvas.height = video.videoHeight;
+ video.play(); 
+ processVideoFrame();
+ };
+ }
+ }
+
+function startVolumeMeter(stream, sourceType) {
+    try {
+        if (volInterval) clearInterval(volInterval);
+        if (audioCtx) audioCtx.close();
+
+        if (stream.getAudioTracks().length === 0) {
+            document.getElementById('vol-text').textContent = "无音频";
+            return;
+        }
+
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        audioAnalyser = audioCtx.createAnalyser();
+        audioAnalyser.fftSize = 256;
+        audioAnalyser.smoothingTimeConstant = 0.5;
+
+        const src = audioCtx.createMediaStreamSource(stream);
+        src.connect(audioAnalyser);
+
+        volInterval = setInterval(() => {
+            if (!audioAnalyser || !audioCtx) return;
+
+            if (audioCtx.state === 'suspended') {
+                document.getElementById('vol-text').textContent = "点击启用";
+                document.getElementById('vol-text').style.color = "#f59e0b";
+                document.getElementById('vol-bar').style.width = '0%';
+                return;
+            }
+
+            const data = new Uint8Array(audioAnalyser.frequencyBinCount);
+            audioAnalyser.getByteFrequencyData(data);
+
+            let sum = 0;
+            for (let i = 0; i < data.length; i++) {
+                sum += data[i] * data[i];
+            }
+            const rms = Math.sqrt(sum / data.length);
+            let db = rms > 0 ? 20 * Math.log10(rms / 255) : -Infinity;
+            if (db < -35) db = -35;
+            if (db > 0) db = 0;
+            const dbText = db <= -35 ? "-35 dB" : (db > 0 ? "0 dB" : db.toFixed(1) + " dB");
+            document.getElementById('vol-text').textContent = dbText;
+            const percent = ((db + 35) / 35) * 100;
+            document.getElementById('vol-bar').style.width = percent + '%';
+            const txt = document.getElementById('vol-text');
+            const card = document.getElementById('card-vol');
+            if (db > -3) {
+                txt.style.color = '#ef4444';
+                card.className = 'metric-card danger';
+            } else if (db > -15) {
+                txt.style.color = '#f59e0b';
+                card.className = 'metric-card warning';
+            } else {
+                txt.style.color = '#4CAF50';
+                card.className = 'metric-card';
+            }
+        }, 100);
+
+    } catch (e) {
+        document.getElementById('vol-text').textContent = "错误";
+    }
+}
+
+function resumeAudio() {
+    if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume();
+    }
+}
+
+function switchToWebcam() { 
+    isLocalMode = false; 
+    processFrameCounter = 0;
+    cancelAnimationFrame(animationId); 
+    if (animationId) clearTimeout(animationId);
+
+    video.pause();
+    video.src = ""; 
+
+    if (currentStream) {
+        currentStream.getTracks().forEach(track => {
+            track.stop();
+        });
+        currentStream = null;
+    }
+
+    document.getElementById('video-controls').style.display = 'none';
+
+    const audioConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true
+    };
+
+    navigator.mediaDevices.getUserMedia({ 
+        video: { 
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            facingMode: "user",
+            frameRate: { ideal: 30, max: 30 }
+        }, 
+        audio: audioConstraints
+    }).then(stream => {
+        currentStream = stream;
+        video.srcObject = stream;
+        video.muted = true;
+        setTimeout(() => startVolumeMeter(stream, 'camera'), 100);
+        const muteBtn = document.getElementById('mute-btn');
+        muteBtn.innerText = '🔇 开启声音';
+        muteBtn.style.background = '#333';
+        startWebcamProcessing();
+        video.play().catch(err => {
+            console.log("自动播放被阻止");
+        });
+    }).catch(err => {
+        console.error("获取摄像头失败:", err);
+        alert("无法访问摄像头");
+    });
+
+    setTimeout(initMargin, 100); 
+ }
+
+ function startWebcamProcessing() {
+     let lastVideoTime = -1;
+
+     function processWebcamFrame() {
+         if (isLocalMode || !currentStream) return;
+         if (document.hidden) {
+             animationId = requestAnimationFrame(processWebcamFrame);
+             return;
+         }
+         if (video.currentTime === lastVideoTime) {
+             animationId = requestAnimationFrame(processWebcamFrame);
+             return;
+         }
+         lastVideoTime = video.currentTime;
+
+         if (video.readyState >= 2 && video.videoWidth > 0) {
+             processFrameCounter++;
+             if (processFrameCounter % POSE_SKIP_FRAMES === 0) {
+                 pose.send({image: video});
+                 if (processFrameCounter % FACE_SKIP_FRAMES === 0) {
+                     faceMesh.send({image: video});
+                 }
+             }
+         }
+         animationId = requestAnimationFrame(processWebcamFrame);
+     }
+     processWebcamFrame();
+ }
+
+ function checkSubjectBlur(image, landmarks) {
+ if (!landmarks) return;
+ const lEar = landmarks[7], rEar = landmarks[8], nose = landmarks[0];
+ const faceWidth = Math.abs(lEar.x - rEar.x) * image.width;
+ const centerX = nose.x * image.width;
+ const centerY = nose.y * image.height;
+ const roiSize = faceWidth * 1.5;
+ analysisCtx.clearRect(0, 0, 128, 128);
+ analysisCtx.drawImage(image, centerX - roiSize/2, centerY - roiSize/2, roiSize, roiSize, 0, 0, 128, 128);
+ const imgData = analysisCtx.getImageData(0, 0, 128, 128);
+ const data = imgData.data;
+ const gray = new Float32Array(128 * 128);
+ for (let i = 0; i < data.length; i += 4) {
+ gray[i/4] = (data[i] + data[i+1] + data[i+2]) / 3;
+ }
+ let sum = 0, sumSq = 0, count = 0;
+ const size = 128;
+ for (let y = 1; y < size - 1; y++) {
+   for (let x = 1; x < size - 1; x++) {
+     const idx = y * size + x;
+     const lap = gray[idx-size] + gray[idx-1] + gray[idx+1] + gray[idx+size] - 4 * gray[idx];
+     sum += lap;
+     sumSq += lap * lap;
+     count++;
+   }
+ }
+ const mean = sum / count;
+ const variance = (sumSq / count) - (mean * mean);
+ currentStats.isBlurry = variance < 15; 
+ document.getElementById('val-focus').innerText = currentStats.isBlurry ? "⚠ 画面虚焦" : "对焦清晰";
+ document.getElementById('card-focus').className = currentStats.isBlurry ? 'metric-card danger' : 'metric-card';
+ document.getElementById('blur-alert').style.display = currentStats.isBlurry ? 'block' : 'none';
+ }
+
+ function toggleRecording() {
+ if (!isRecording) {
+ recordedChunks = [];
+ const canvasStream = canvas.captureStream(30);
+ if (currentStream && currentStream.getAudioTracks().length > 0) {
+     canvasStream.addTrack(currentStream.getAudioTracks()[0]);
+ }
+ if (!canvasStream) {
+ alert("浏览器不支持画布录制");
+ return;
+ }
+ mediaRecorder = new MediaRecorder(canvasStream);
+ mediaRecorder.ondataavailable = e => recordedChunks.push(e.data);
+ mediaRecorder.onstop = () => {
+ const blob = new Blob(recordedChunks, { type: 'video/webm' });
+ const a = document.createElement('a'); 
+ a.href = URL.createObjectURL(blob); 
+ a.download = 'rec_' + new Date().getTime() + '.webm'; 
+ a.click();
+ URL.revokeObjectURL(a.href);
+ };
+ mediaRecorder.start();
+ isRecording = true; 
+ document.getElementById('rec-btn').innerText = "■ 停止录制";
+ document.getElementById('rec-btn').style.background = "#ef4444";
+ } else { 
+ mediaRecorder.stop(); 
+ isRecording = false; 
+ document.getElementById('rec-btn').innerText = "● 录制监视画面"; 
+ document.getElementById('rec-btn').style.background = "#F44336";
+ }
+ }
+
+ const pose = new Pose({locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${f}`});
+ pose.setOptions({ 
+     modelComplexity: 1, 
+     smoothLandmarks: true, 
+     minDetectionConfidence: 0.5,
+     minTrackingConfidence: 0.5
+ });
+
+const faceMesh = new FaceMesh({
+ locateFile: (file) => {
+   return `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`;
+ }
+});
+faceMesh.setOptions({
+ maxNumFaces: 1,
+ refineLandmarks: false,
+ minDetectionConfidence: 0.5,
+ minTrackingConfidence: 0.5
+});
+
+faceMesh.onResults(results => {
+ try {
+   const landmarks = results.multiFaceLandmarks || results.faceLandmarks;
+   if (landmarks && landmarks.length > 0) {
+     const lm = landmarks[0];
+     const nose = lm[1];
+     const leftEye = lm[33];
+     const rightEye = lm[263];
+     const faceCenterX = (nose.x + leftEye.x + rightEye.x) / 3;
+     const faceCenterY = (nose.y + leftEye.y + rightEye.y) / 3;
+     const offsetX = (faceCenterX - 0.5) * 100;
+     const offsetY = (faceCenterY - 0.5) * 100;
+     const isFacingCamera = Math.abs(offsetX) < 10 && Math.abs(offsetY) < 15;
+     const gazeCard = document.getElementById('card-gaze');
+     const gazeVal = document.getElementById('val-gaze');
+     if (isFacingCamera) {
+       gazeVal.innerText = "直视前方 ✓";
+       gazeCard.className = 'metric-card';
+     } else if (Math.abs(offsetX) < 20 && Math.abs(offsetY) < 25) {
+       gazeVal.innerText = "轻微偏移";
+       gazeCard.className = 'metric-card warning';
+     } else {
+       gazeVal.innerText = "视线偏移";
+       gazeCard.className = 'metric-card danger';
+     }
+   } else {
+     document.getElementById('val-gaze').innerText = "未检测到脸部";
+     document.getElementById('card-gaze').className = 'metric-card';
+   }
+ } catch (e) {
+   console.error("眼神检测错误:", e);
+ }
+});
+
+pose.onResults(res => {
+ if (!video.videoWidth || !video.videoHeight) return;
+ if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+     canvas.width = video.videoWidth;
+     canvas.height = video.videoHeight;
+     ctx.imageSmoothingEnabled = false;
+     ctx.mozImageSmoothingEnabled = false;
+     ctx.webkitImageSmoothingEnabled = false;
+     ctx.msImageSmoothingEnabled = false;
+ }
+ ctx.clearRect(0, 0, canvas.width, canvas.height);
+ ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+ if (res.poseLandmarks) {
+     frameCount++;
+     if(frameCount % 10 === 0) checkSubjectBlur(res.image, res.poseLandmarks);
+     if(document.getElementById('skel-toggle').checked) {
+         drawConnectors(ctx, res.poseLandmarks, POSE_CONNECTIONS, {color:'#00FF00', lineWidth:2});
+         drawLandmarks(ctx, res.poseLandmarks, {color:'#FF0000', lineWidth:1, radius: 2});
+     }
+     const lm = res.poseLandmarks;
+     const s = (lm[11].y - lm[12].y)*100;
+     document.getElementById('val-shoulder').innerText = (s>=0?'+':'')+s.toFixed(1)+'°';
+     const absS = Math.abs(s);
+     if (absS > 1.0) {
+       document.getElementById('card-shoulder').className = 'metric-card danger';
+     } else if (absS > 0.5) {
+       document.getElementById('card-shoulder').className = 'metric-card warning';
+     } else {
+       document.getElementById('card-shoulder').className = 'metric-card';
+     }
+     const shoulderMidX = (lm[11].x + lm[12].x) / 2;
+     const hipMidX = (lm[23].x + lm[24].x) / 2;
+     const bodyTilt = (shoulderMidX - hipMidX) * 100;
+     document.getElementById('val-body').innerText = (bodyTilt >= 0 ? '+' : '') + bodyTilt.toFixed(1);
+     const absBodyTilt = Math.abs(bodyTilt);
+     if (absBodyTilt > 1.0) {
+       document.getElementById('card-body').className = 'metric-card danger';
+     } else if (absBodyTilt > 0.5) {
+       document.getElementById('card-body').className = 'metric-card warning';
+     } else {
+       document.getElementById('card-body').className = 'metric-card';
+     }
+     const h = (lm[7].y - lm[8].y)*100;
+     document.getElementById('val-head').innerText = (h>=0?'+':'')+h.toFixed(1)+'°';
+     const absH = Math.abs(h);
+     if (absH > 1.0) {
+       document.getElementById('card-head').className = 'metric-card danger';
+     } else if (absH > 0.5) {
+       document.getElementById('card-head').className = 'metric-card warning';
+     } else {
+       document.getElementById('card-head').className = 'metric-card';
+     }
+     if (lm[0] && lm[2] && lm[5]) {
+       const nose = lm[0];
+       const leftEye = lm[2];
+       const rightEye = lm[5];
+       const eyesCenterX = (leftEye.x + rightEye.x) / 2;
+       const eyesCenterY = (leftEye.y + rightEye.y) / 2;
+       const noseOffsetX = (nose.x - eyesCenterX) * 100;
+       const noseOffsetY = (nose.y - eyesCenterY) * 100;
+       const isFacingForward = Math.abs(noseOffsetX) < 15 && noseOffsetY > 0 && noseOffsetY < 40;
+       const gazeVal = document.getElementById('val-gaze');
+       const offsetText = `X:${noseOffsetX.toFixed(1)} Y:${noseOffsetY.toFixed(1)}`;
+       if (isFacingForward) {
+         gazeVal.innerText = "直视前方 ✓";
+         document.getElementById('card-gaze').className = 'metric-card';
+       } else if (Math.abs(noseOffsetX) < 25 && noseOffsetY > -10) {
+         gazeVal.innerText = "轻微偏移 " + offsetText;
+         document.getElementById('card-gaze').className = 'metric-card warning';
+       } else {
+         gazeVal.innerText = "视线偏移 " + offsetText;
+         document.getElementById('card-gaze').className = 'metric-card danger';
+       }
+     }
+     const nose = lm[0], lEar = lm[7], rEar = lm[8];
+     const earMidY = (lEar.y + rEar.y) / 2;
+     const earWidth = Math.abs(lEar.x - rEar.x);
+     const p = (0.15 - (nose.y - earMidY) / earWidth) * 300;
+     document.getElementById('val-pitch').innerText = (p>=0?'+':'')+p.toFixed(1)+'°';
+     document.getElementById('card-pitch').className = Math.abs(p)>30 ? 'metric-card danger' : 'metric-card';
+     const key = document.getElementById('apiKey').value;
+     if(key && Date.now() - lastKimiTime > 10000) {
+         lastKimiTime = Date.now();
+         fetch('https://api.moonshot.cn/v1/chat/completions', {
+             method: 'POST',
+             headers: {'Content-Type':'application/json', 'Authorization':`Bearer ${key}`},
+             body: JSON.stringify({model:"moonshot-v1-8k", messages:[{role:"user", content:`讲师高低肩${s.toFixed(1)}度，身体侧歪幅度${bodyTilt.toFixed(1)}，给一句导演建议。`}]})
+         }).then(r=>r.json()).then(d=>{ 
+             if(d.choices) document.getElementById('kimi-content').innerText = d.choices[0].message.content; 
+         }).catch(e => console.error("Kimi API错误:", e));
+     }
+     if (lm[0] && lm[2] && lm[5] && lm[7] && lm[8]) {
+       const nose = lm[0];
+       const leftEye = lm[2];
+       const rightEye = lm[5];
+       const leftEar = lm[7];
+       const rightEar = lm[8];
+       const eyeCenterX = (leftEye.x + rightEye.x) / 2;
+       const headTurn = (nose.x - eyeCenterX) * 100;
+       const earDistDiff = Math.abs(leftEar.z - rightEar.z) * 100;
+       if (!(Math.abs(headTurn) < 8 && earDistDiff < 10)) {
+         let dir = "";
+         if (headTurn > 12) dir = "左转";
+         else if (headTurn < -12) dir = "右转";
+         else if (earDistDiff > 15) dir = "侧脸";
+         else dir = "偏移";
+         document.getElementById('val-gaze').innerText = dir + ` (${Math.abs(headTurn).toFixed(1)})`;
+         document.getElementById('card-gaze').className = 'metric-card warning';
+       }
+     }
+ }
+});
+
+ window.addEventListener('load', () => {
+     switchToWebcam();
+     setTimeout(initMargin, 100);
+ });
+
+ window.addEventListener('beforeunload', () => {
+     if (currentStream) currentStream.getTracks().forEach(track => track.stop());
+     if (volInterval) clearInterval(volInterval);
+     if (audioCtx) audioCtx.close();
+ });
+
+ let keyState = { ArrowUp: false, ArrowDown: false };
+ let keyPressTime = { ArrowUp: 0, ArrowDown: 0 };
+ let manualAnimId = null;
+
+ function manualScrollLoop() {
+ let now = Date.now();
+ let moved = false;
+ ['ArrowUp', 'ArrowDown'].forEach(key => {
+ if (keyState[key]) {
+ let elapsed = now - keyPressTime[key];
+ let acceleration = Math.min(elapsed / 1000, 1);
+ let speed = 10 * acceleration; 
+ if (key === 'ArrowUp') preciseY += speed;
+ else preciseY -= speed;
+ moved = true;
+ }
+ });
+ if (moved) {
+ scrollLayer.style.transform = `translateY(${preciseY}px)`;
+ syncToChild();
+ manualAnimId = requestAnimationFrame(manualScrollLoop);
+ } else {
+ manualAnimId = null;
+ }
+ }
+
+ window.addEventListener('keydown', e => {
+ if(e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;
+ if (e.code === "ArrowUp" || e.code === "ArrowDown") {
+ e.preventDefault();
+ if (!keyState[e.code]) {
+ keyState[e.code] = true;
+ keyPressTime[e.code] = Date.now();
+ if (!manualAnimId) manualScrollLoop();
+ }
+ }
+ if(e.code === "Space") { e.preventDefault(); togglePlay(); }
+ if(e.key === ">" || e.key === "大于" || (e.shiftKey && (e.key === "." || e.key === ">" || e.code === "Period"))) {
+   e.preventDefault();
+   goToStart();
+ }
+ if(e.key === "Enter" || e.code === "Enter") {
+   e.preventDefault();
+   goToStart();
+ }
+ if(e.key === "+" || e.key === "=") {
+   e.preventDefault();
+   let currentSpeed = parseFloat(document.getElementById('speedRange').value);
+   let newSpeed = Math.min(currentSpeed + 0.1, 5.0);
+   document.getElementById('speedRange').value = newSpeed.toFixed(1);
+   handleSpeedChange(newSpeed.toFixed(1));
+ }
+ if(e.key === "-" || e.key === "_") {
+   e.preventDefault();
+   let currentSpeed = parseFloat(document.getElementById('speedRange').value);
+   let newSpeed = Math.max(currentSpeed - 0.1, -5.0);
+   document.getElementById('speedRange').value = newSpeed.toFixed(1);
+   handleSpeedChange(newSpeed.toFixed(1));
+ }
+ }, true);
+
+ window.addEventListener('keyup', e => {
+ if (e.code === "ArrowUp" || e.code === "ArrowDown") {
+ keyState[e.code] = false;
+ }
+ }, true);
+ </script>
+</body>
+</html>
